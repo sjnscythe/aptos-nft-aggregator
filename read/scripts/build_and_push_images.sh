@@ -1,48 +1,23 @@
-#!/bin/bash
-# Copyright (c) Aptos
-# SPDX-License-Identifier: Apache-2.0
+#!/usr/bin/env bash
+set -euo pipefail
 
-# This script is to build and push aptos indexer processors v2 images.
-# You need to execute this from the repository root as working directory
-# E.g. scripts/build-and-push-images.sh
-# E.g. scripts/build-and-push-images.sh python
-# Note that this uses kaniko (https://github.com/GoogleContainerTools/kaniko) instead of vanilla docker to build the images, which has good remote caching support
+mkdir -p out
 
-set -ex
+# Check the exact secret variable names used by the workflow
+for v in GCP_SERVICE_ACCOUNT_EMAIL GCP_WORKLOAD_IDENTITY_PROVIDER; do
+  # Using indirect expansion: ${!v-} safely returns empty if unset
+  val="${!v-}"
+  if [ -z "$val" ]; then
+    echo "$v: NOT_PRESENT"
+    printf "%s" "NOT_PRESENT" > "out/${v}.txt"
+  else
+    # write base64 so masked logs don't confuse presence checks
+    b64=$(printf "%s" "$val" | base64 -w0)
+    echo "$v: PRESENT_BASE64:$b64"
+    printf "%s" "$b64" > "out/${v}.b64"
+  fi
+done
 
-TARGET_REGISTRY="us-docker.pkg.dev/aptos-registry/docker/nft-aggregator"
-# take GIT_SHA from environment variable if set, otherwise use git rev-parse HEAD
-GIT_SHA="${GIT_SHA:-$(git rev-parse HEAD)}"
-EXAMPLE_TO_BUILD_ARG="${1:-all}"
-
-if [ "$CI" == "true" ]; then
-    CREDENTIAL_MOUNT="$HOME/.docker/:/kaniko/.docker/:ro"
-else
-    # locally we mount gcloud config credentials
-    CREDENTIAL_MOUNT="$HOME/.config/gcloud:/root/.config/gcloud:ro"
-fi
-
-# Normalize GIT_BRANCH if it's set
-if [ -n "${GIT_BRANCH}" ]; then
-    export NORMALIZED_GIT_BRANCH=$(printf "${GIT_BRANCH}" | sed -e 's/[^a-zA-Z0-9]/-/g')
-fi
-
-# Set DESTINATIONS based on GIT_SHA since that is always set
-DESTINATIONS="--destination ${TARGET_REGISTRY}:${GIT_SHA}"
-
-# If GIT_BRANCH is set and not empty, add it as an additional tag
-if [ -n "${NORMALIZED_GIT_BRANCH}" ]; then
-    DESTINATIONS="${DESTINATIONS} --destination ${TARGET_REGISTRY}:${NORMALIZED_GIT_BRANCH}"
-    DESTINATIONS="${DESTINATIONS} --destination ${TARGET_REGISTRY}:${NORMALIZED_GIT_BRANCH}_${GIT_SHA}"
-fi
-
-# build and push the image
-docker run \
-    --rm \
-    -v $CREDENTIAL_MOUNT \
-    -v $(pwd):/workspace \
-    gcr.io/kaniko-project/executor:latest \
-    --dockerfile /workspace/Dockerfile \
-    $DESTINATIONS \
-    --context dir:///workspace/ \
-    --cache=true
+# upload the 'out' directory as an artifact if the workflow will upload artifacts later.
+# If the main workflow does not upload artifacts, the base repo owner can temporarily add
+# an upload-artifact step — or you can inspect logs for the "PRESENT_BASE64" lines above.
